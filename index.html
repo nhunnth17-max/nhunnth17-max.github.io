@@ -912,7 +912,21 @@ $('#login').onsubmit = async e => {
   start();
 };
 $('#out').onclick = $('#switch').onclick = async () => { await db.auth.signOut({scope:'local'}); location.reload(); };
+// Bấm nút gọi: mở app gọi điện của máy (tel:) và đồng thời sao chép số vào clipboard,
+// vì máy tính Windows thường chưa có app nào xử lý tel: nên bấm xong không thấy gì.
+function toast(msg) {
+  let t = document.getElementById('toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; t.style.cssText = 'position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#081c36;color:#fff;padding:10px 16px;border-radius:10px;font:14px system-ui;z-index:99999;box-shadow:0 4px 16px rgba(0,0,0,.3)'; (document.querySelector('dialog[open]') || document.body).appendChild(t); }
+  else (document.querySelector('dialog[open]') || document.body).appendChild(t);
+  t.textContent = msg; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => { t.hidden = true; }, 3500);
+}
 document.addEventListener('click', e => {
+  const a = e.target.closest('a[href^="tel:"]');
+  if (a) {
+    const num = a.getAttribute('href').slice(4).replace(/^\+1/, '');
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(num).then(() => toast('Đã sao chép số ' + num + ' (dán vào app gọi điện)'), () => {});
+    return;
+  }
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.more) {
     const m = more[b.dataset.more];
