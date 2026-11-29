@@ -132,6 +132,24 @@ nav button.on{color:#fff;background:#ffffff26;border-top-color:#fff}#out{color:#
 .vbox{background:#fbfcfe;border:1px solid var(--ln);border-radius:10px;padding:4px 12px 12px;margin:0 0 8px}
 #pv .paper{padding:18px 20px}
 .mt{color:#9aa6b5;font-weight:400}
+.chat{display:grid;grid-template-columns:300px 1fr;gap:12px;height:calc(100vh - 130px);min-height:420px}
+.chat .cl,.chat .cr{background:#fff;border:1px solid var(--ln);border-radius:14px;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.chat .ch{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ln)}.chat .ch b{flex:1;font-size:15px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.chat .ch small{color:var(--mu)}
+#clist{overflow-y:auto;flex:1}
+.cri{display:flex;gap:10px;align-items:center;width:100%;padding:10px 12px;text-align:left;background:none;border:0;border-bottom:1px solid #eef1f5;border-radius:0}
+.cri.on{background:var(--bl);box-shadow:inset 3px 0 var(--b)}.cri .ava{width:38px;line-height:38px;margin:0;flex:none;font-size:12px}
+.cri .tx{flex:1;min-width:0}.cri .tx b,.cri .tx small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.cri .tx small{color:var(--mu)}
+.cri .un,.nb{background:#e5484d;color:#fff;border-radius:99px;font-size:11px;font-weight:700;padding:1px 7px}.nb{margin-left:6px}
+#cmsgs{flex:1;overflow-y:auto;padding:12px;background:var(--bg);display:flex;flex-direction:column;gap:6px}
+.cm{max-width:75%;align-self:flex-start}.cm small{display:block;color:var(--mu);font-size:11px;margin:0 4px 2px}
+.cm .bb{background:#fff;border:1px solid var(--ln);border-radius:14px 14px 14px 4px;padding:7px 11px;white-space:pre-wrap;word-break:break-word}
+.cm.me{align-self:flex-end}.cm.me small{text-align:right}.cm.me .bb{background:var(--b);color:#fff;border-color:var(--b);border-radius:14px 14px 4px 14px}
+.cd{align-self:center;color:var(--mu);font-size:11px;margin:6px 0}
+.cc{display:flex;gap:8px;padding:10px;border-top:1px solid var(--ln);align-items:flex-end}.cc textarea{flex:1;resize:none;max-height:120px}
+.cp{padding:14px;overflow-y:auto}.cp .pk{display:flex;gap:8px;align-items:center;padding:6px 0}.cp .pk input{width:auto}.cp .pk .ava{margin:0}
+.cp .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.cp .danger{color:#d93025;border-color:#f3b8b3}
+.cback{display:none}
+@media (max-width:760px){.chat{grid-template-columns:1fr;height:calc(100vh - 150px)}.chat.open .cl{display:none}.chat:not(.open) .cr{display:none}.cback{display:inline-block}}
 @media (min-width:1000px){.ivw{grid-template-columns:minmax(380px,500px) minmax(0,1fr);align-items:start}.ivp{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto}}
 #paper{display:none}@media print{body{background:#fff}body>*{display:none!important}body>#paper{display:block!important}}
 .chart{display:flex;gap:8px;align-items:flex-end;overflow-x:auto;padding-top:12px}
@@ -271,6 +289,7 @@ async function load() {
   const [, , ar, ir] = await Promise.all([loadProducts(), loadSettings(), db.from('activity').select('id').range(0, 0), db.from('orders').select('invoice').range(0, 0)]);
   noDaily = !!ar.error; dailyErr = ar.error ? ar.error.message : ''; noInvCol = !!ir.error;
   render();
+  if (!CH.loaded) chatLoad().then(() => { if (!CH.no) { CH.loaded = true; chatSubscribe(); } chatBadge(); });   // để hiện số tin chưa đọc ở menu
 }
 async function start() {
   const {data:{session}} = await db.auth.getSession();
@@ -771,6 +790,178 @@ async function dailyView(v) {
     <p><small>Pot.New = khách mới thành Potential trong kỳ · Pot.Old = khách Potential từ trước, có thao tác trong kỳ · Báo giá = đơn đã tạo · Invoice = đơn đã duyệt · Data = số khách khác nhau (một khách làm nhiều ngày chỉ tính 1 ở tổng).</small></p>`;
 }
 
+// ---- Chat nội bộ (chat riêng và nhóm, cần chat.sql) ----
+const CH = {rooms: [], mem: [], msgs: {}, active: null, mode: 'chat', loaded: false, no: false, err: '', ch: null, live: false};
+const nameOf = id => M.find(m => m.user_id === id)?.name || 'Ẩn danh';
+const roomMembers = rid => CH.mem.filter(x => x.room_id === rid).map(x => x.user_id);
+const roomTitle = r => r.is_group ? (r.name || 'Nhóm') : (nameOf(roomMembers(r.id).find(id => id !== me.user_id)) || 'Chat riêng');
+const myRead = rid => Date.parse(CH.mem.find(x => x.room_id === rid && x.user_id === me.user_id)?.last_read_at || 0) || 0;
+const unread = rid => (CH.msgs[rid] || []).filter(m => m.user_id !== me.user_id && Date.parse(m.created_at) > myRead(rid)).length;
+const mergeMsgs = (a, b) => { const m = new Map(); [...a, ...b].forEach(x => m.set(x.id, x)); return [...m.values()].sort((x, y) => x.id - y.id); };
+
+async function chatLoad() {
+  const r = await db.from('chat_rooms').select('*');
+  if (r.error) { CH.no = true; CH.err = r.error.message; return; }
+  const [mm, mg] = await Promise.all([db.from('chat_members').select('*'), db.from('chat_messages').select('*').order('created_at', {ascending: false}).limit(500)]);
+  if (mm.error || mg.error) { CH.no = true; CH.err = (mm.error || mg.error).message; return; }
+  CH.no = false; CH.mem = mm.data;
+  CH.rooms = r.data.filter(x => mm.data.some(y => y.room_id === x.id && y.user_id === me.user_id));
+  const by = {}; for (const m of mg.data) (by[m.room_id] ||= []).push(m);
+  for (const k in by) CH.msgs[k] = mergeMsgs(CH.msgs[k] || [], by[k]);
+  if (CH.active && !CH.rooms.some(x => x.id === CH.active)) { CH.active = null; CH.mode = 'chat'; }
+}
+function chatSubscribe() {
+  if (CH.ch) return;
+  CH.ch = db.channel('chat-' + me.user_id)
+    .on('postgres_changes', {event: 'INSERT', schema: 'public', table: 'chat_messages'}, p => chatIncoming(p.new))
+    .on('postgres_changes', {event: 'INSERT', schema: 'public', table: 'chat_members'}, () => chatResync())
+    .subscribe(st => { CH.live = st === 'SUBSCRIBED'; });
+  setInterval(() => { if (!document.hidden && (!CH.live || tab === 'chat')) chatResync(); }, 20000);   // dự phòng khi realtime không chạy
+}
+function chatIncoming(m) {
+  if (!CH.rooms.some(r => r.id === m.room_id)) return chatResync();
+  CH.msgs[m.room_id] = mergeMsgs(CH.msgs[m.room_id] || [], [m]);
+  if (tab === 'chat') { chatList(); if (CH.active === m.room_id && CH.mode === 'chat') { chatMsgs(); if (!document.hidden) chatRead(m.room_id); } }
+  chatBadge();
+}
+async function chatResync() {
+  await chatLoad();
+  if (tab === 'chat' && CH.loaded && !CH.no) { chatList(); if (CH.mode === 'chat' && CH.active) chatMsgs(); }
+  chatBadge();
+}
+function chatBadge() {
+  const n = CH.rooms.reduce((a, r) => a + unread(r.id), 0);
+  document.querySelectorAll('[data-tab="chat"]').forEach(b => {
+    let x = b.querySelector('.nb');
+    if (!n) { x?.remove(); return; }
+    if (!x) { x = document.createElement('span'); x.className = 'nb'; b.appendChild(x); }
+    x.textContent = n > 99 ? '99+' : n;
+  });
+}
+async function chatRead(rid) {
+  const row = CH.mem.find(x => x.room_id === rid && x.user_id === me.user_id), last = (CH.msgs[rid] || []).at(-1);
+  if (!row || !last || !unread(rid)) return;
+  row.last_read_at = last.created_at; chatBadge(); chatList();
+  await db.from('chat_members').update({last_read_at: last.created_at}).eq('room_id', rid).eq('user_id', me.user_id);
+}
+async function chatOpen(rid) {
+  CH.active = rid; CH.mode = 'chat'; chatDraw();
+  const {data} = await db.from('chat_messages').select('*').eq('room_id', rid).order('id', {ascending: false}).limit(100);
+  if (data && CH.active === rid) { CH.msgs[rid] = mergeMsgs(CH.msgs[rid] || [], data); chatMsgs(true); }
+  chatRead(rid);
+}
+async function chatSend() {
+  const t = $('#ctext'), body = t?.value.trim(); if (!body || !CH.active) return;
+  const rid = CH.active; t.value = ''; t.style.height = '';
+  const {data, error} = await db.from('chat_messages').insert({room_id: rid, body}).select().single();
+  if (error) { t.value = body; return alert('Không gửi được: ' + error.message); }
+  CH.msgs[rid] = mergeMsgs(CH.msgs[rid] || [], [data]);
+  chatList(); if (CH.active === rid) chatMsgs(true);
+}
+async function chatCreate(adding) {
+  const ids = [...document.querySelectorAll('#cpane .pk input:checked')].map(x => x.value);
+  if (!ids.length) return alert('Chọn ít nhất 1 người.');
+  const btn = $('#cgo'); btn.disabled = true;
+  try {
+    if (adding) {
+      await run(db.from('chat_members').insert(ids.map(user_id => ({room_id: CH.active, user_id}))));
+      CH.mode = 'chat'; await chatLoad(); chatDraw(); return;
+    }
+    const name = $('#cgname').value.trim();
+    if (ids.length === 1 && !name) {   // chat riêng đã có thì mở lại, không tạo trùng
+      const ex = CH.rooms.find(r => !r.is_group && roomMembers(r.id).length === 2 && roomMembers(r.id).includes(ids[0]));
+      if (ex) return chatOpen(ex.id);
+    }
+    const group = ids.length > 1 || !!name;
+    const room = await run(db.from('chat_rooms').insert({name: group ? (name || 'Nhóm mới') : null, is_group: group}).select().single());
+    await run(db.from('chat_members').insert([me.user_id, ...ids].map(user_id => ({room_id: room.id, user_id}))));
+    await chatLoad(); await chatOpen(room.id);
+  } catch {} finally { btn.disabled = false; }
+}
+function chatList() {
+  const el = $('#clist'); if (!el) return;
+  const rows = CH.rooms.map(r => ({r, last: (CH.msgs[r.id] || []).at(-1)}))
+    .sort((a, b) => Date.parse(b.last?.created_at || b.r.created_at) - Date.parse(a.last?.created_at || a.r.created_at));
+  el.innerHTML = rows.map(({r, last}) => {
+    const t = roomTitle(r), u = unread(r.id), pre = !last ? '' : last.user_id === me.user_id ? 'Bạn: ' : r.is_group ? nameOf(last.user_id) + ': ' : '';
+    return `<button type="button" class="cri ${r.id === CH.active ? 'on' : ''}" data-room="${r.id}"><span class="ava">${r.is_group ? '👥' : esc(t.slice(0, 2).toUpperCase())}</span><span class="tx"><b>${esc(t)}</b><small>${last ? esc(pre + last.body) : 'Chưa có tin nhắn'}</small></span>${u ? `<span class="un">${u > 99 ? '99+' : u}</span>` : ''}</button>`;
+  }).join('') || '<p style="padding:14px;color:var(--mu)">Chưa có cuộc trò chuyện nào. Bấm "+ Mới" để bắt đầu.</p>';
+  el.querySelectorAll('[data-room]').forEach(b => b.onclick = () => chatOpen(b.dataset.room));
+}
+function chatMsgs(force) {
+  const el = $('#cmsgs'); if (!el || !CH.active) return;
+  const stick = force || el.scrollHeight - el.scrollTop - el.clientHeight < 80, r = CH.rooms.find(x => x.id === CH.active); let day = '';
+  el.innerHTML = (CH.msgs[CH.active] || []).map(m => {
+    const d = new Date(m.created_at), dk = d.toLocaleDateString('vi-VN'), mine = m.user_id === me.user_id, sep = dk !== day ? `<div class="cd">${dk}</div>` : '';
+    day = dk;
+    return sep + `<div class="cm ${mine ? 'me' : ''}"><small>${mine || !r?.is_group ? '' : esc(nameOf(m.user_id)) + ' · '}${d.toLocaleTimeString('vi-VN', {hour: '2-digit', minute: '2-digit'})}</small><div class="bb">${esc(m.body)}</div></div>`;
+  }).join('') || '<div class="cd">Chưa có tin nhắn. Hãy nhắn câu đầu tiên!</div>';
+  if (stick) el.scrollTop = el.scrollHeight;
+}
+function chatPane() {
+  const p = $('#cpane'); if (!p) return;
+  const back = '<button type="button" class="cback" id="cback">‹ Quay lại</button>', r = CH.rooms.find(x => x.id === CH.active);
+  if (CH.mode === 'new' || (CH.mode === 'add' && r)) {
+    const adding = CH.mode === 'add', inRoom = adding ? roomMembers(r.id) : [], people = M.filter(m => m.user_id !== me.user_id && !inRoom.includes(m.user_id));
+    p.innerHTML = `<div class="ch">${back}<b>${adding ? 'Thêm thành viên' : 'Cuộc trò chuyện mới'}</b></div><div class="cp">
+      ${adding ? '' : '<label><span>Tên nhóm (bỏ trống nếu chat riêng với 1 người)</span><input id="cgname" maxlength="60" placeholder="VD: Team Texas"></label>'}
+      <div class="swl"><span>${adding ? 'Chọn người' : 'Chọn người (1 người = chat riêng, từ 2 người = nhóm)'}</span></div>
+      ${people.map(m => `<label class="pk"><input type="checkbox" value="${m.user_id}"><span class="ava">${esc(String(m.name || '?').slice(0, 2).toUpperCase())}</span>${esc(m.name)}</label>`).join('') || '<p><small>Không còn ai để thêm.</small></p>'}
+      <button type="button" class="main" id="cgo" style="margin-top:10px">${adding ? 'Thêm' : 'Tạo'}</button></div>`;
+    $('#cgo').onclick = () => chatCreate(adding);
+  } else if (!r) {
+    p.innerHTML = '<div class="cd" style="margin:auto">Chọn một cuộc trò chuyện hoặc bấm "+ Mới".</div>';
+  } else if (CH.mode === 'info') {
+    const ids = roomMembers(r.id), owner = r.created_by === me.user_id;
+    p.innerHTML = `<div class="ch">${back}<b>${esc(roomTitle(r))}</b><button type="button" id="cbk">Tin nhắn</button></div><div class="cp">
+      <div class="swl"><span>${ids.length} thành viên</span></div>
+      ${ids.map(id => `<div class="pk"><span class="ava">${initials(id)}</span>${esc(nameOf(id))}${id === r.created_by ? ' <small>(người tạo)</small>' : ''}</div>`).join('')}
+      <div class="acts">${r.is_group && owner ? '<button type="button" id="cadd">+ Thêm người</button><button type="button" id="cren">Đổi tên</button>' : ''}${r.is_group ? '<button type="button" class="danger" id="clv">Rời nhóm</button>' : ''}${owner ? '<button type="button" class="danger" id="cdel">Xoá cuộc trò chuyện</button>' : ''}</div></div>`;
+    $('#cbk').onclick = () => { CH.mode = 'chat'; chatPane(); };
+    if ($('#cadd')) $('#cadd').onclick = () => { CH.mode = 'add'; chatPane(); };
+    if ($('#cren')) $('#cren').onclick = async () => {
+      const n = prompt('Tên nhóm mới', r.name || ''); if (!n?.trim()) return;
+      await run(db.from('chat_rooms').update({name: n.trim()}).eq('id', r.id)); r.name = n.trim(); chatDraw();
+    };
+    if ($('#clv')) $('#clv').onclick = async () => {
+      if (!confirm('Rời nhóm này? Bạn sẽ không còn thấy tin nhắn của nhóm.')) return;
+      await run(db.from('chat_members').delete().eq('room_id', r.id).eq('user_id', me.user_id)); CH.active = null; CH.mode = 'chat'; await chatLoad(); chatDraw();
+    };
+    if ($('#cdel')) $('#cdel').onclick = async () => {
+      if (!confirm('Xoá cuộc trò chuyện này cho tất cả mọi người?')) return;
+      await run(db.from('chat_rooms').delete().eq('id', r.id)); delete CH.msgs[r.id]; CH.active = null; CH.mode = 'chat'; await chatLoad(); chatDraw();
+    };
+  } else {
+    p.innerHTML = `<div class="ch">${back}<b>${esc(roomTitle(r))}</b>${r.is_group ? `<small>${roomMembers(r.id).length} thành viên</small>` : ''}<button type="button" id="cinfo">Thông tin</button></div>
+      <div id="cmsgs"></div><div class="cc"><textarea id="ctext" rows="1" maxlength="4000" placeholder="Nhập tin nhắn... (Enter để gửi, Shift+Enter xuống dòng)"></textarea><button type="button" class="main" id="csend">Gửi</button></div>`;
+    $('#cinfo').onclick = () => { CH.mode = 'info'; chatPane(); };
+    $('#csend').onclick = chatSend;
+    const t = $('#ctext');
+    t.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); chatSend(); } };
+    t.oninput = () => { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 120) + 'px'; };
+    chatMsgs(true);
+  }
+  $('#cback')?.addEventListener('click', () => { CH.active = null; CH.mode = 'chat'; chatDraw(); });
+}
+function chatDraw() {
+  const c = $('#chat'); if (!c) return;
+  c.classList.toggle('open', !!CH.active || CH.mode === 'new');
+  chatList(); chatPane();
+}
+async function chatView(v) {
+  if (!CH.loaded) {
+    v.innerHTML = '<h2>Chat</h2><div class="card">Đang tải...</div>';
+    await chatLoad();
+    if (!CH.no) { CH.loaded = true; chatSubscribe(); }
+    if (tab !== 'chat') return;
+  }
+  if (CH.no) { v.innerHTML = `<h2>Chat</h2><div class="card">Admin chạy file chat.sql trong Supabase rồi tải lại trang.<br><small>Chi tiết lỗi: ${esc(CH.err)}</small></div>`; return; }
+  v.innerHTML = `<h2>Chat</h2><div class="chat" id="chat"><div class="cl"><div class="ch"><b>Trò chuyện</b><button type="button" class="main" id="cnew">+ Mới</button></div><div id="clist"></div></div><div class="cr" id="cpane"></div></div>`;
+  $('#cnew').onclick = () => { CH.mode = 'new'; CH.active = null; chatDraw(); };
+  chatDraw(); chatBadge();
+  if (CH.active && CH.mode === 'chat') chatRead(CH.active);
+}
+
 function render() {
   for (const k in more) delete more[k];
   const v = $('#view'), active = S.filter(s => !s.do_not_call);
@@ -813,7 +1004,9 @@ function render() {
     dailyView(v);
   } else if (tab === 'approve') {
     approveView(v);
-  } else if (['contest','notice','chat'].includes(tab)) {
+  } else if (tab === 'chat') {
+    chatView(v);
+  } else if (['contest','notice'].includes(tab)) {
     v.innerHTML = `<h2>${document.querySelector(`nav [data-tab=${tab}]`).lastChild.textContent}</h2><div class="card">Mục này chưa làm.</div>`;
   } else if (tab === 'help') {
     v.innerHTML = `<h2>Hướng dẫn</h2><div class="card"><p>Thêm khách: vào Khách hàng, bấm "+ Thêm khách".</p><p>Sửa khách, ghi cuộc gọi, thêm đơn: bấm vào tên tiệm.</p><p>Tạo invoice: mở khách rồi bấm "Tạo Invoice", hoặc vào tab Invoice.</p><p>Lịch gọi lại: điền ô "Gọi lại", xem ở Cảnh báo.</p><p>Khách yêu cầu ngừng liên hệ: tick "Không gọi".</p></div>`;
