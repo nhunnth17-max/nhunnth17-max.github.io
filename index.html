@@ -180,7 +180,10 @@ nav i{display:flex;justify-content:center}#menu .grid .si{width:22px;height:22px
 <script>
 // Hiện lỗi ra màn hình thay vì để trắng
 const boot = m => { const b = document.getElementById('boot'); if (b) { b.hidden = false; b.textContent = m; } };
-addEventListener('error', e => boot('Lỗi: ' + (e.message || 'không tải được ' + (e.target.src || 'file'))), true);
+addEventListener('error', e => {
+  if (e.target !== window && e.target.tagName !== 'SCRIPT') return;   // bỏ qua lỗi tải font, ảnh
+  boot('Lỗi: ' + (e.message || 'không tải được ' + (e.target.src || 'file')));
+}, true);
 addEventListener('unhandledrejection', e => boot('Lỗi: ' + (e.reason?.message || e.reason)));
 setTimeout(() => { const b = document.getElementById('boot'); if (b && b.textContent === 'Đang mở CRM...') boot('Mở quá lâu. Kiểm tra mạng, đóng các tab CRM khác rồi bấm Ctrl + F5.'); }, 15000);
 </script>
@@ -264,9 +267,9 @@ async function all(table, key = 'id') {   // Supabase trả tối đa 1000 dòng
 async function load() {
   [S, C, O, M] = await Promise.all([all('salons'), all('calls'), all('orders'), all('members','user_id')]);
   S.forEach(s => { if (s.stage === 'interested') s.stage = 'called'; });
-  me = M.find(m => m.user_id === me.user_id);
-  await loadProducts();
-  { const ar = await db.from('activity').select('id').range(0, 0); noDaily = !!ar.error; dailyErr = ar.error ? ar.error.message : ''; const ir = await db.from('orders').select('invoice').range(0, 0); noInvCol = !!ir.error; }
+  me = M.find(m => m.user_id === me.user_id) || me;
+  const [, , ar, ir] = await Promise.all([loadProducts(), loadSettings(), db.from('activity').select('id').range(0, 0), db.from('orders').select('invoice').range(0, 0)]);
+  noDaily = !!ar.error; dailyErr = ar.error ? ar.error.message : ''; noInvCol = !!ir.error;
   render();
 }
 async function start() {
@@ -287,7 +290,7 @@ function table(rows, contact) {
   const head = ['Mã KH','Business name','Customer','Phone','State','Potential','Status','Lead status','Deadline','Ngày thêm','Sale', ...(contact ? ['Last contact'] : [])];
   const tr = s => {
     const f = s.follow_up && (new Date(s.follow_up) - Date.now()) / 864e5, a = days(s.created_at);
-    const st = s.do_not_call ? badge('Không gọi','red') : badge(STAGE[s.stage] || 'New', {ordered:'green', called:'gold'}[s.stage] || 'blue');
+    const st = stBadge(s);
     return `<tr><td class="code">${esc(s.code)}</td><td><button data-id="${s.id}">${esc(s.name)}</button></td>
     <td><span class="ava">${initials(s.assigned_to)}</span>${esc(s.owner)}</td>
     <td class="code ph">${esc(s.cellphone || s.phone)}${s.cellphone && s.cellphone !== s.phone ? `<br>${esc(s.phone)}` : ''}</td>
@@ -350,6 +353,7 @@ function campaignView(v) {
       <input id="cq" placeholder="Tìm tên, mã KH, số điện thoại..." value="${esc(cf.q)}" style="flex:1;min-width:200px"></div><div id="cb"></div>`;
   let shown = PAGE;
   const draw = () => {
+    for (const k in more) delete more[k];
     const L = list();
     shown = Math.max(shown, L.findIndex(x => String(x.id) === csel) + 1);
     if (!L.some(s => String(s.id) === csel)) csel = String(L[0]?.id ?? '');
@@ -392,11 +396,12 @@ function download(file, rows) {
   a.href = URL.createObjectURL(new Blob(['﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n')], {type:'text/csv'}));
   a.download = file; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+const cv = v => v !== null && typeof v === 'object' ? JSON.stringify(v) : v;
 function dump(name, rows) {
   if (!rows.length) return alert('Chưa có dữ liệu.');
   const keys = Object.keys(rows[0]);
   const extra = x => [M.find(m => m.user_id === (x.assigned_to || x.user_id))?.name];
-  download(`${name}-${new Date().toISOString().slice(0,10)}.csv`, [[...keys,'sale'], ...rows.map(x => [...keys.map(k => x[k]), ...extra(x)])]);
+  download(`${name}-${new Date().toISOString().slice(0,10)}.csv`, [[...keys,'sale'], ...rows.map(x => [...keys.map(k => cv(x[k])), ...extra(x)])]);
 }
 function parseCSV(text) {
   text = text.replace(/^﻿/, '');
@@ -419,6 +424,7 @@ async function importFile(file) {
   if (!keys.includes('name') || !keys.includes('phone')) return alert('File phải là CSV, dòng đầu có cột name và phone.');
   if (!confirm(`Nhập ${rows.length} dòng vào CRM?`)) return;
   const out = $('#result'), bad = []; let ok = 0;
+  const good = [];
   for (const [i, r] of rows.entries()) {
     const x = Object.fromEntries(IMPORT.map(k => [k, (r[keys.indexOf(k)] || '').trim().replace(/^'(?=[=+\-@])/, '') || null]));
     const sale = x.sale; delete x.sale;
@@ -426,14 +432,23 @@ async function importFile(file) {
     for (const k of ['phone','cellphone','cellphone2']) if (x[k]) x[k] = phone(x[k]) || null;
     const st = Object.keys(ST).find(c => [c, ST[c][0].toUpperCase()].includes((x.state || '').toUpperCase()));
     if (st) { x.state = st; x.timezone = ST[st][1]; }
-    let why = !x.name ? 'Thiếu tên tiệm' : !x.phone ? 'Thiếu số điện thoại' : !who ? 'Không có nhân viên tên ' + sale : '';
-    if (!why) { const {error} = await db.from('salons').insert({...x, assigned_to: who.user_id, ...(noDaily ? {} : {imported: true})}); if (error) why = error.message; }
-    if (why) bad.push([i + 2, why, ...r]); else ok++;
-    out.textContent = `Đang nhập ${i + 1}/${rows.length}...`;
+    const why = !x.name ? 'Thiếu tên tiệm' : !x.phone ? 'Thiếu số điện thoại' : !who ? 'Không có nhân viên tên ' + sale : '';
+    if (why) bad.push([i + 2, why, ...r]);
+    else good.push({line: i + 2, r, rec: {...x, assigned_to: who.user_id, ...(noDaily ? {} : {imported: true})}});
+  }
+  for (let i = 0; i < good.length; i += 100) {
+    const chunk = good.slice(i, i + 100);
+    const {error} = await db.from('salons').insert(chunk.map(g => g.rec));
+    if (!error) ok += chunk.length;
+    else for (const g of chunk) {   // cả nhóm lỗi (vd trùng số): thử từng dòng để biết dòng nào hỏng
+      const {error: e1} = await db.from('salons').insert(g.rec);
+      if (e1) bad.push([g.line, e1.message, ...g.r]); else ok++;
+    }
+    out.textContent = `Đang nhập ${Math.min(i + 100, good.length)}/${good.length}...`;
   }
   out.textContent = `Đã nhập ${ok} khách, bỏ qua ${bad.length} dòng.`;
   if (bad.length) download('dong-loi.csv', [['dòng','lý do',...head], ...bad]);
-  S = await all('salons');
+  S = await all('salons'); render();
 }
 function systemView(v) {
   v.innerHTML = `<h2>System</h2><div class="scroll"><table><tr><th>Thành viên</th><th>Quyền</th></tr>${M.map(m => `<tr><td>${esc(m.name)}</td><td>${esc(m.role)}</td></tr>`).join('')}</table></div>
@@ -453,13 +468,28 @@ function systemView(v) {
 const today = () => new Date().toLocaleDateString('en-CA');
 const PAY = ['Check','Zelle','Credit Card','Cash','Wire Transfer','Finance'];
 const DELIVERY = ['CUSTOMER WILL CALL','ASAP','PICK UP','PRE ORDER'];
-const store = {get: () => { try { return localStorage.getItem('company') || ''; } catch { return ''; } }, set: v => { try { localStorage.setItem('company', v); } catch {} }};
 const CO = {addr:'3112 N Jupiter Rd #102, Garland, TX 75044, Hoa Kỳ', phone:'(214) 703-0018', color:'#ea580c', terms:'Full payment must be received prior to delivery or shipment.\nDeposits for all custom-made and pre-order items are non-refundable. If a custom or pre-order is canceled by the customer, the deposit will be forfeited. Custom-made items are non-refundable and non-returnable once produced.\nEligible returned items will be refunded minus original shipping fees and a 30% restocking fee.\nWe reserve the right to withhold or repossess any unpaid merchandise if full payment is not received.'};
-const coGet = k => { try { const v = localStorage.getItem('co_' + k); return v === null ? CO[k] : v; } catch { return CO[k]; } };
-const coSet = (k, v) => { try { localStorage.setItem('co_' + k, v); } catch {} };
-const vGet = () => { try { const a = JSON.parse(localStorage.getItem('vendors')); if (Array.isArray(a) && a.length) return a; } catch {} return [{name:'TOP NAIL SUPPLY', addr:CO.addr, phone:CO.phone}]; };
+// Cài đặt dùng chung (vendor, điều khoản, màu) lưu trong bảng settings của Supabase (chạy settings.sql).
+// Chưa có bảng thì tự dùng localStorage như trước.
+let SET = {}, noSettings = true;
+async function loadSettings() {
+  const {data, error} = await db.from('settings').select('key,value');
+  noSettings = !!error; SET = {};
+  (data || []).forEach(r => { SET[r.key] = r.value; });
+  VEND = vGet();
+}
+function setSave(k, v) {
+  SET[k] = v;
+  if (noSettings) return false;
+  db.from('settings').upsert({key: k, value: v}).then(({error}) => { if (error) alert('Không lưu được cài đặt dùng chung: ' + error.message); });
+  return true;
+}
+const canEditShared = () => noSettings || isAdmin();
+const coGet = k => { if (SET[k] !== undefined) return SET[k]; try { const v = localStorage.getItem('co_' + k); return v === null ? CO[k] : v; } catch { return CO[k]; } };
+const coSet = (k, v) => { if (setSave(k, v)) return; try { localStorage.setItem('co_' + k, v); } catch {} };
+const vGet = () => { if (Array.isArray(SET.vendors) && SET.vendors.length) return SET.vendors; try { const a = JSON.parse(localStorage.getItem('vendors')); if (Array.isArray(a) && a.length) return a; } catch {} return [{name:'TOP NAIL SUPPLY', addr:CO.addr, phone:CO.phone}]; };
 let VEND = vGet(), vedit = null;
-const vSave = () => { try { localStorage.setItem('vendors', JSON.stringify(VEND)); } catch {} };
+const vSave = () => { if (setSave('vendors', VEND)) return; try { localStorage.setItem('vendors', JSON.stringify(VEND)); } catch {} };
 const vPick = () => { let n = ''; try { n = localStorage.getItem('vendor_sel') || ''; } catch {} return VEND.find(v => v.name === n) || VEND[0]; };
 const COLORS = [['#6d28d9','Tím'],['#0f8b8d','Xanh ngọc'],['#1d4ed8','Xanh dương'],['#ea580c','Cam'],['#db2777','Hồng'],['#15803d','Xanh lá'],['#111827','Đen']];
 const newLine = () => ({name:'', sku:'', qty:1, price:'', disc:''});
@@ -479,7 +509,7 @@ const address = x => [x.address, x.city, [x.state, x.zip].filter(Boolean).join('
 function checkInv() {
   const t = Object.fromEntries(totals()), items = inv.lines.filter(l => l.name.trim() || l.price !== '');
   const why = !inv.company.trim() ? 'Chưa điền tên công ty.' : !S.some(s => s.id === inv.salon) ? 'Chưa chọn khách hàng.'
-    : !items.length || items.some(l => !l.name.trim() || !(Number(l.qty) > 0) || l.price === '' || Number(l.price) < 0 || Number(l.disc) < 0 || cents(l.disc) > cents(l.price)) ? 'Mỗi sản phẩm cần tên, số lượng, giá (giảm giá không được âm hoặc lớn hơn giá).'
+    : !items.length || items.some(l => !l.name.trim() || !Number.isInteger(Number(l.qty)) || Number(l.qty) < 1 || l.price === '' || Number(l.price) < 0 || Number(l.disc) < 0 || cents(l.disc) > cents(l.price)) ? 'Mỗi sản phẩm cần tên, số lượng, giá (giảm giá không được âm hoặc lớn hơn giá).'
     : [inv.tax, inv.deposit, inv.discount, inv.fee].some(v => Number(v) < 0) ? 'Số tiền không được âm.'
     : t.Total <= 0 ? 'Total phải lớn hơn 0.' : t['Balance Due'] < 0 ? 'Deposit lớn hơn Total.' : '';
   if (why) { alert(why); return false; }
@@ -502,7 +532,7 @@ function paperHTML(live, I = inv) {
     <div class="pp-bill"><b>${or(x.name, 'Chọn khách hàng')}</b>${bill}</div>
     <table><tr><th>Description</th><th class="r">Qty</th><th class="r">Unit Price</th><th class="r">Discount</th><th class="r">Amount</th></tr>${rows.map(l => `<tr><td>${esc(l.name)}${l.sku ? `<span class="sk">SKU: ${esc(l.sku)}</span>` : ''}</td><td class="r">${esc(l.qty)}</td><td class="r">${usd(cents(l.price))}</td><td class="r">${usd(cents(l.disc))}</td><td class="r"><b>${usd(lineAmt(l))}</b></td></tr>`).join('') || (live ? '<tr><td colspan="5" class="mt" style="text-align:center;padding:26px">Chưa có sản phẩm</td></tr>' : '')}</table>
     <div class="pp-bot"><div class="pp-terms">${terms}</div><div class="pp-tot">${r('Subtotal', T.Subtotal)}${extra}<div class="big"><span>Total</span><b>${usd(T.Total)}</b></div>${r('Deposit', T.Deposit)}<div class="due"><span>Balance Due</span><b>${usd(T['Balance Due'])}</b></div></div></div>
-    <p class="pp-ty">'Thank You for Your Business'</p></div>`;
+    <p class="pp-ty">Thank You for Your Business</p></div>`;
 }
 const printPaper = I => { const old = document.title; $('#paper').innerHTML = paperHTML(false, I); document.title = I.po || old; window.print(); document.title = old; };
 function invoiceList(v) {
@@ -537,7 +567,7 @@ function invoiceView(v) {
   const x = S.find(s => s.id === inv.salon);
     v.innerHTML = `<div class="ivw"><div class="iv"><button type="button" id="back" style="float:right">← Danh sách invoice</button><h2>Tạo Invoice mới</h2><small>${esc(me.name)}</small>
     <h4>Vendor</h4><label><span>Vendor</span><select data-vsel>${VEND.map(v => `<option value="${esc(v.name)}" ${v.name === inv.company ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></label>
-    <div class="bar" style="margin:0 0 8px"><button type="button" id="vedit">Sửa vendor</button><button type="button" id="vnew">+ Thêm vendor</button></div>
+    ${canEditShared() ? `<div class="bar" style="margin:0 0 8px"><button type="button" id="vedit">Sửa vendor</button><button type="button" id="vnew">+ Thêm vendor</button></div>` : ''}
     ${vedit !== null ? `<div class="vbox"><label><span>Tên vendor</span><input id="v_name" value="${esc(vedit === 'new' ? '' : VEND[vedit].name)}"></label><label><span>Địa chỉ</span><input id="v_addr" value="${esc(vedit === 'new' ? '' : VEND[vedit].addr)}" placeholder="Số nhà, đường, thành phố, bang, zip"></label><label><span>Số điện thoại</span><input id="v_phone" type="tel" value="${esc(vedit === 'new' ? '' : VEND[vedit].phone)}"></label><div class="bar" style="margin:0"><button type="button" id="vcancel">Huỷ</button>${vedit !== 'new' && VEND.length > 1 ? '<button type="button" id="vdel">Xoá</button>' : ''}<button type="button" class="main" id="vsave">Lưu vendor</button></div></div>` : ''}
     <div class="swl"><span>Màu invoice</span><div class="sw">${COLORS.map(([c, n]) => `<button type="button" data-color="${c}" title="${n}" class="${c === inv.color ? 'on' : ''}" style="background:${c}"></button>`).join('')}</div></div>
     <h4>Thông tin đơn hàng</h4>${f('date','Date','type="date"')}${f('po','PO Number','placeholder="Tự động"')}${f('location','Location')}<label><span>Requested Delivery</span><select data-i="delivery">${opts(DELIVERY.map(d => [d,d]), inv.delivery)}</select></label>
@@ -557,8 +587,8 @@ function invoiceView(v) {
   const again = () => invoiceView(v);
   const changed = () => { inv.saved = false; v.querySelectorAll('[data-amt]').forEach(e => { const l = inv.lines[e.dataset.amt]; e.textContent = usd(lineAmt(l)); }); $('#live').innerHTML = paperHTML(true); $('#keep').disabled = false; $('#keep').textContent = 'Lưu invoice'; };
   v.querySelector('[data-vsel]').onchange = e => { applyVendor(VEND.find(x => x.name === e.target.value) || VEND[0]); changed(); };
-  $('#vedit').onclick = () => { vedit = Math.max(0, VEND.findIndex(x => x.name === inv.company)); again(); };
-  $('#vnew').onclick = () => { vedit = 'new'; again(); };
+  if ($('#vedit')) $('#vedit').onclick = () => { vedit = Math.max(0, VEND.findIndex(x => x.name === inv.company)); again(); };
+  if ($('#vnew')) $('#vnew').onclick = () => { vedit = 'new'; again(); };
   if (vedit !== null) {
     $('#vcancel').onclick = () => { vedit = null; again(); };
     if ($('#vdel')) $('#vdel').onclick = () => { if (!confirm('Xoá vendor này?')) return; VEND.splice(vedit, 1); vSave(); applyVendor(VEND[0]); vedit = null; again(); };
@@ -570,8 +600,8 @@ function invoiceView(v) {
       vSave(); applyVendor(x); vedit = null; again();
     };
   }
-  v.querySelectorAll('[data-color]').forEach(b => b.onclick = () => { inv.color = b.dataset.color; coSet('color', inv.color); v.querySelectorAll('[data-color]').forEach(x => x.classList.toggle('on', x === b)); changed(); });
-  v.querySelectorAll('[data-i]').forEach(el => el.oninput = () => { inv[el.dataset.i] = el.value; if (el.dataset.i === 'company') store.set(el.value); if (['addr','phone','terms'].includes(el.dataset.i)) coSet(el.dataset.i, el.value); changed(); });
+  v.querySelectorAll('[data-color]').forEach(b => b.onclick = () => { inv.color = b.dataset.color; if (canEditShared()) coSet('color', inv.color); v.querySelectorAll('[data-color]').forEach(x => x.classList.toggle('on', x === b)); changed(); });
+  v.querySelectorAll('[data-i]').forEach(el => el.oninput = () => { inv[el.dataset.i] = el.value; if (el.dataset.i === 'terms' && canEditShared()) coSet('terms', el.value); changed(); });
   v.querySelectorAll('[data-l]').forEach(el => el.oninput = () => { inv.lines[el.dataset.l][el.dataset.k] = el.value; changed(); });
   v.querySelectorAll('[data-k=name]').forEach(el => el.onchange = () => {   // chọn từ danh mục thì tự điền SKU và giá
     const k = el.value.trim().toLowerCase(), p = P.find(p => p.name.toLowerCase() === k || (p.sku || '').toLowerCase() === k);
@@ -594,12 +624,17 @@ function invoiceView(v) {
     if (!checkInv() || !confirm('Lưu invoice này thành đơn hàng và tính vào doanh số?')) return;
     e.target.disabled = true;
     const items = inv.lines.filter(l => l.name.trim()).map(l => `${l.name} x${l.qty}`).join(', ');
+    let ok = false;
     try {
       const sx = S.find(z => z.id === inv.salon) || {}, snap = {...inv, saved: undefined, rep: me.name, bill: {code: sx.code, name: sx.name, owner: sx.owner, phone: sx.phone, cellphone: sx.cellphone, address: sx.address, city: sx.city, state: sx.state, zip: sx.zip}};
       await run(db.from('orders').insert({salon_id: inv.salon, amount: Object.fromEntries(totals()).Total / 100, note: `${inv.po}: ${items}`, ...(noInvCol ? {} : {invoice: JSON.parse(JSON.stringify(snap))})}));
-    } catch { e.target.disabled = false; return; }
+      ok = true;
+      await run(db.from('salons').update({stage:'ordered', lead_status:'Closedeal'}).eq('id', inv.salon));
+    } catch {
+      if (!ok) { e.target.disabled = false; return; }
+      alert('Đơn đã lưu nhưng chưa cập nhật được trạng thái khách. Hãy đổi trạng thái khách thủ công.');
+    }
     inv.saved = true; e.target.textContent = '✓ Đã lưu thành đơn';
-    await run(db.from('salons').update({stage:'ordered', lead_status:'Closedeal'}).eq('id', inv.salon));
     O = await all('orders'); S = await all('salons');
     inv = null; invMode = 'list'; render();
   };
@@ -658,7 +693,7 @@ function editProduct(p = {}) {
 
 // ---- Chờ duyệt ----
 function approveView(v) {
-  if (noDaily) { v.innerHTML = '<h2>Chờ duyệt</h2><div class="card">Admin chạy file daily.sql trong Supabase rồi tải lại trang.<br><small>Chi tiết lỗi: ${esc(dailyErr)}</small></div>'; return; }
+  if (noDaily) { v.innerHTML = '<h2>Chờ duyệt</h2><div class="card">Admin chạy file daily.sql trong Supabase rồi tải lại trang.<br><small>Chi tiết lỗi: ' + esc(dailyErr) + '</small></div>'; return; }
   const r = O.filter(o => !o.approved_at && (isAdmin() || o.user_id === me.user_id));
   v.innerHTML = `<h2>Chờ duyệt (${r.length})</h2><div class="scroll"><table><tr><th>Ngày</th><th>Tiệm</th><th>Số tiền</th><th>Sản phẩm</th><th>Nhân viên</th>${isAdmin() ? '<th></th>' : ''}</tr>${r.reverse().map(o => `<tr><td>${time(o.created_at)}</td><td>${esc(S.find(x => x.id === o.salon_id)?.name)}</td><td>${money(o.amount)}</td><td>${esc(o.note)}</td><td>${esc(M.find(m => m.user_id === o.user_id)?.name)}</td>${isAdmin() ? `<td><button class="main" data-ok="${o.id}">Duyệt</button></td>` : ''}</tr>`).join('') || '<tr><td colspan="6">Không có đơn chờ duyệt</td></tr>'}</table></div>`;
   v.querySelectorAll('[data-ok]').forEach(b => b.onclick = async () => {
@@ -702,7 +737,7 @@ function dailyStats(A) {
   return {rows, perDay, data: new Set(work.map(a => a.salon_id)).size, fresh: total('fresh'), old: total('old'), quotes: total('quotes'), invoices: total('invoices')};
 }
 async function dailyView(v) {
-  if (noDaily) { v.innerHTML = '<h2>Daily Report</h2><div class="card">Admin chạy file daily.sql trong Supabase rồi tải lại trang.<br><small>Chi tiết lỗi: ${esc(dailyErr)}</small></div>'; return; }
+  if (noDaily) { v.innerHTML = '<h2>Daily Report</h2><div class="card">Admin chạy file daily.sql trong Supabase rồi tải lại trang.<br><small>Chi tiết lỗi: ' + esc(dailyErr) + '</small></div>'; return; }
   if (!dr) { const tz = 'America/Chicago', to = usParts(Date.now(), tz).day; dr = {tz, to, from: addDay(to, -6), h1: '', h2: ''}; }
   const hours = [['', '--'], ...Array.from({length: 24}, (_, h) => [String(h), h + 'h'])];
   v.innerHTML = `<div class="dk"><h2>Daily Report</h2><form id="drf">
@@ -737,6 +772,7 @@ async function dailyView(v) {
 }
 
 function render() {
+  for (const k in more) delete more[k];
   const v = $('#view'), active = S.filter(s => !s.do_not_call);
   document.querySelectorAll('nav [data-tab]').forEach(x => x.classList.toggle('on', x.dataset.tab === tab));
   if (tab === 'salons') {
@@ -806,7 +842,7 @@ function edit(s = {}, ids = []) {
   ].sort((a,b) => b[0].localeCompare(a[0]));
   const i = ids.indexOf(String(s.id)), go = n => edit(S.find(x => x.id == ids[i + n]), ids);
   const fl = (label, html, cls = '') => `<label class="fl ${cls}"><span>${label}</span>${html}</label>`;
-  const inp = (n, label, ph = '') => fl(label, `<input name="${n}" placeholder="${ph}" value="${esc(s[n])}" ${n === 'name' ? 'required' : ''} ${n === 'brand' ? 'list="products"' : ''}>`);
+  const inp = (n, label, ph = '') => fl(label, `<input name="${n}" placeholder="${ph}" value="${esc(s[n])}" ${n === 'name' ? 'required' : ''}>`);
   const tel = (n, label) => fl(label, `<div class="tel"><input name="${n}" ${n === 'phone' ? 'required' : ''} value="${esc(s[n])}" ${s[n] ? 'readonly' : ''}>${s[n] && !s.do_not_call ? `<a class="ic call" href="tel:+1${esc(s[n])}"><svg class="si" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2C10 20.5 3.5 14 3 6a2 2 0 0 1 2-2z"/></svg></a>` : ''}<button type="button" class="ic" data-edit>✎</button></div>`);
   const sel = (n, label, list, v, cls) => fl(label, `<select name="${n}">${opts(list, v)}</select>`, cls);
   const zone = s.timezone || ST[(s.state || '').toUpperCase()]?.[1] || 'America/Chicago';
@@ -829,7 +865,6 @@ function edit(s = {}, ids = []) {
     ${sel('assigned_to','Giao cho',M.filter(m => isAdmin() || m.user_id === me.user_id).map(m => [m.user_id, esc(m.name)]), s.assigned_to || me.user_id)}${fl('Gọi lại (giờ máy bạn)','<input name="follow_up" type="datetime-local">')}
     <label class="full" style="margin-top:14px"><input type="checkbox" name="do_not_call" ${s.do_not_call ? 'checked' : ''}> Không gọi</label>
     <input type="hidden" name="timezone" value="${esc(zone)}">
-    <datalist id="products">${PRODUCTS.map(p => `<option value="${esc(p)}">`).join('')}</datalist>
   </form>
   ${s.id ? `<aside class="hs"><h4>Lịch sử liên hệ (${history.length})</h4><ul>${history.map(h => `<li>${h[1]}<br><small>${time(h[0])}</small></li>`).join('') || '<li>Chưa có liên hệ.</li>'}</ul></aside>` : ''}</div>
   <footer class="df">${i >= 0 && ids.length > 1 ? `<button type="button" id="prev" ${i < 1 ? 'disabled' : ''}>◀</button><span>${i + 1}/${ids.length}</span><button type="button" id="next" ${i >= ids.length - 1 ? 'disabled' : ''}>▶</button>` : ''}
@@ -844,7 +879,7 @@ function edit(s = {}, ids = []) {
   d.querySelectorAll('[data-close]').forEach(b => b.onclick = () => d.close());
   if (i >= 0) { d.querySelector('#prev') && (d.querySelector('#prev').onclick = () => go(-1)); d.querySelector('#next') && (d.querySelector('#next').onclick = () => go(1)); }
   if (s.id) {
-    d.querySelector('#inv').onclick = () => { inv = newInv(s); invMode = 'new'; d.close(); tab = 'invoice'; load(); };
+    d.querySelector('#inv').onclick = () => { inv = newInv(s); invMode = 'new'; d.close(); tab = 'invoice'; render(); };
     d.querySelector('#help').onclick = async () => {
       const n = prompt('Bạn cần hỗ trợ gì?'); if (!n) return;
       await run(db.from('calls').insert({salon_id: s.id, result: 'Nhờ hỗ trợ', note: n})); d.close(); await load();
@@ -887,7 +922,11 @@ document.addEventListener('click', e => {
   if (b.id === 'apps') $('#menu').showModal();
   if (b.dataset.tab) { $('#menu').close(); tab = b.dataset.tab; if (tab === 'invoice') invMode = 'list'; render(); }   // dùng data đã tải, không tải lại
   if (b.id === 'reload') { b.disabled = true; load().finally(() => b.disabled = false); }
-  if (b.dataset.id) edit(S.find(s => s.id == b.dataset.id), [...new Set([...(b.closest('table')?.querySelectorAll('[data-id]') || [])].map(x => x.dataset.id))]);
+  if (b.dataset.id) {
+    const s = S.find(x => x.id == b.dataset.id);
+    if (!s) return alert('Không tìm thấy khách này.');
+    edit(s, [...new Set([...(b.closest('table')?.querySelectorAll('[data-id]') || [])].map(x => x.dataset.id))]);
+  }
 });
 start();
 </script>
