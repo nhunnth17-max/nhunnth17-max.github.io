@@ -57,6 +57,10 @@ dialog{border:1px solid var(--ln);border-radius:12px;width:min(560px,88vw);backg
 .df{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;align-items:center;padding:10px 16px;border-top:1px solid var(--ln)}
 .df button:disabled{opacity:.4}.df span{color:var(--mu)}#help,#inv{border-color:var(--b);color:var(--b)}
 #dlg li{margin:5px 0;color:var(--mu)}
+.fn{display:grid;grid-template-columns:110px 1fr 48px;gap:8px;align-items:center;margin:8px 0}.fn>div{background:var(--bl);border-radius:6px;height:22px;overflow:hidden}.fn i{display:block;height:100%;background:var(--b);min-width:2px}.fn b{text-align:right}
+.rv{position:relative;margin:10px 0 22px}.rv .t{display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px}.rv .bar{position:relative;background:var(--bl);height:22px;border-radius:6px;overflow:hidden;display:flex}.rv .bar i{display:block;height:100%}.rv .tg{position:absolute;top:-4px;bottom:-4px;border-left:2px dashed #d93025}
+.seg2{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.seg2 button.on{background:var(--b);border-color:var(--b);color:#fff}
+.zr{border:1px solid #f3b4af;background:#fdecea}
 @media (min-width:768px){
 main{max-width:none;margin:0 0 0 220px;padding:14px 22px 28px}
 nav{top:0;right:auto;width:220px;flex-direction:column;overflow-x:hidden;overflow-y:auto;border-top:0;border-right:1px solid var(--ln);padding:8px}
@@ -473,6 +477,9 @@ async function importFile(file) {
 function systemView(v) {
   v.innerHTML = `<h2>System</h2><div class="scroll"><table><tr><th>Thành viên</th><th>Quyền</th></tr>${M.map(m => `<tr><td>${esc(m.name)}</td><td>${esc(m.role)}</td></tr>`).join('')}</table></div>
     ${isAdmin() ? `<div class="card" style="margin-top:12px"><h3>Sao lưu (tải file CSV)</h3><div class="row"><button id="x1">Khách hàng</button><button id="x2">Cuộc gọi</button><button id="x3">Đơn hàng</button><button id="x4">Sản phẩm</button></div>
+    <h3>Reset dữ liệu về 0</h3><p>Tự tải file CSV sao lưu trước khi xóa. Danh sách khách hàng gốc luôn được giữ lại.</p>
+    <div class="card zr"><label><input type="checkbox" data-rs="calls"> Cuộc gọi &amp; ghi chú (Campaign, Last contact)</label><br><label><input type="checkbox" data-rs="orders"> Đơn hàng / Invoice (Order, Chờ duyệt, Dashboard doanh thu)</label><br><label><input type="checkbox" data-rs="daily"> Nhật ký Daily Report</label><br><label><input type="checkbox" data-rs="pipe"> Potential, Pipeline, Lead status, Hạn gọi lại (Tiềm năng, Pipeline, Cảnh báo)</label>
+    <div class="row" style="margin-top:10px"><button id="rs" class="main" style="background:#d93025">Reset về 0</button><span id="rsmsg"></span></div></div>
     <h3>Nhập khách từ Excel</h3><p>Trong Excel chọn Save As → <b>CSV UTF-8</b>. Số trùng sẽ bị bỏ qua. Cột sale ghi đúng tên nhân viên, để trống thì giao cho bạn.</p>
     <div class="row"><button id="tpl">Tải file mẫu</button><input id="file" type="file" accept=".csv"></div><p id="result"></p></div>` : ''}`;
   if (!isAdmin()) return;
@@ -481,6 +488,27 @@ function systemView(v) {
   $('#x3').onclick = () => dump('don-hang', O);
   $('#x4').onclick = () => dump('san-pham', P);
   $('#tpl').onclick = () => download('mau-nhap-khach.csv', [IMPORT]);
+  $('#rs').onclick = async e => {
+    const pick = [...document.querySelectorAll('[data-rs]:checked')].map(x => x.dataset.rs);
+    if (!pick.length) return alert('Chọn ít nhất một mục cần reset.');
+    if (prompt('Dữ liệu sẽ bị xóa và KHÔNG hoàn tác được (file CSV sao lưu tự tải về trước). Gõ RESET để tiếp tục.') !== 'RESET') return;
+    const b = e.currentTarget, msg = $('#rsmsg'); b.disabled = true;
+    const none = q => q.not('id', 'is', null);
+    try {
+      const A = pick.includes('daily') && !noDaily ? await all('activity') : [];
+      [['calls', 'cuoc-goi', C], ['orders', 'don-hang', O], ['daily', 'nhat-ky-daily', A], ['pipe', 'khach-hang', S]].forEach(([k, f, r]) => { if (pick.includes(k) && r.length) dump(f, r); });
+      if (pick.includes('orders')) await run(none(db.from('orders').delete()));
+      if (pick.includes('calls')) await run(none(db.from('calls').delete()));
+      if (pick.includes('daily') && !noDaily) await run(none(db.from('activity').delete()));
+      if (pick.includes('pipe')) {
+        const base = {stage: 'new', potential: null, lead_status: null, reason: null, follow_up: null};
+        let r = await db.from('salons').update({...base, potential_by: null, potential_at: null}).not('id', 'is', null);
+        if (r.error) r = await db.from('salons').update(base).not('id', 'is', null);   // bảng chưa có cột potential_by / potential_at
+        if (r.error) throw r.error;
+      }
+      msg.textContent = 'Đã reset.'; await load();
+    } catch (err) { alert('Reset lỗi: ' + (err.message || err)); } finally { b.disabled = false; }
+  };
   $('#file').onchange = async e => { const f = e.target.files[0]; if (!f) return; e.target.disabled = true; try { await importFile(f); } finally { e.target.disabled = false; e.target.value = ''; } };
 }
 
@@ -875,9 +903,9 @@ async function chatCreate(adding) {
       if (ex) return chatOpen(ex.id);
     }
     const group = ids.length > 1 || !!name;
-    const room = await run(db.from('chat_rooms').insert({name: group ? (name || 'Nhóm mới') : null, is_group: group}).select().single());
-    await run(db.from('chat_members').insert([me.user_id, ...ids].map(user_id => ({room_id: room.id, user_id}))));
-    await chatLoad(); await chatOpen(room.id);
+    const rid = await run(db.rpc('create_chat', {p_name: group ? (name || 'Nhóm mới') : null, p_group: group, p_users: ids}));
+    
+    await chatLoad(); await chatOpen(rid);
   } catch {} finally { btn.disabled = false; }
 }
 function chatList() {
@@ -964,6 +992,74 @@ async function chatView(v) {
   if (CH.active && CH.mode === 'chat') chatRead(CH.active);
 }
 
+// ======== SỐ LIỆU DÙNG CHUNG: Tiềm năng, Pipeline, Cảnh báo, Dashboard đều lấy từ đây nên luôn khớp nhau ========
+const TARGET = 24000;                                  // target doanh thu mỗi sale / tháng (USD)
+const isActive = s => !s.do_not_call;
+const isPot = s => isActive(s) && !!s.potential && !['Lost','Invalid Lead'].includes(s.lead_status);   // Potential = có chọn sản phẩm quan tâm, chưa Lost / Invalid
+let ordMap = new Map(), ordSrc;
+const ordersOf = id => {
+  if (ordSrc !== O) { ordSrc = O; ordMap = new Map(); O.forEach(o => ordMap.has(o.salon_id) ? ordMap.get(o.salon_id).push(o) : ordMap.set(o.salon_id, [o])); }
+  return ordMap.get(id) || [];
+};
+const talked = s => callsOf(s.id).some(c => c.result && !['Không bắt máy','Nhờ hỗ trợ'].includes(c.result));   // đã nói chuyện thật
+const lastContact = s => callsOf(s.id)[0]?.created_at || s.created_at;
+const isDone = s => ordersOf(s.id).some(o => o.approved_at);
+const needFollow = s => isPot(s) && !isDone(s) && s.stage !== 'ordered' && s.lead_status !== 'Closedeal';   // Cảnh báo chỉ lấy Potential chưa chốt
+// mỗi khách đang gọi được chỉ nằm đúng 1 bước pipeline
+const pipeStage = s => isPot(s) ? (isDone(s) ? 'done' : ordersOf(s.id).length ? 'quote' : 'qual') : talked(s) ? 'contact' : 'new';
+const PIPE = {new:'Chưa tiếp cận', contact:'Contacting', qual:'Qualified', quote:'Báo giá', done:'Completed'};
+
+let pipeSel = 'qual', potSel = '', alSel = 'all', dm = new Date().toISOString().slice(0,7), dFocus = '';
+const shiftMonth = (m, n) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo - 1 + n, 1)).toISOString().slice(0,7); };
+const stat = (label, n, attr, on, sub = '') => `<button class="stat ${on ? 'on' : ''}" ${attr}><small>${esc(label)}</small><b>${n}</b>${sub ? `<em>${sub}</em>` : ''}</button>`;
+
+function potView(v) {
+  const L = S.filter(isPot), rows = potSel ? L.filter(s => s.potential === potSel) : L;
+  v.innerHTML = `<div class="head"><h2>Tiềm năng</h2><small class="code">Khách đã chọn Potential (không tính Không gọi / Lost / Invalid)</small></div>
+    <div class="cards">${stat('Tổng tiềm năng', L.length, 'data-pot=""', !potSel)}${POT.map(p => stat(p, L.filter(s => s.potential === p).length, `data-pot="${esc(p)}"`, potSel === p)).join('')}</div>
+    <h3>Danh sách ${rows.length} khách tiềm năng</h3>${table(rows, true)}`;
+  v.querySelectorAll('[data-pot]').forEach(x => x.onclick = () => { potSel = x.dataset.pot; render(); });
+}
+
+function pipeView(v) {
+  const rows = S.filter(isActive), g = {new:[], contact:[], qual:[], quote:[], done:[]};
+  rows.forEach(s => g[pipeStage(s)].push(s));
+  const noCall = g.new.filter(s => !callsOf(s.id).length).length, pot = g.qual.length + g.quote.length + g.done.length;
+  v.innerHTML = `<div class="head"><h2>Pipeline</h2><small class="code">${rows.length} khách · Potential ${pot} = Qualified + Báo giá + Completed</small></div>
+    <div class="cards">${Object.entries(PIPE).map(([k, t]) => stat(t, g[k].length, `data-pipe="${k}"`, pipeSel === k, k === 'new' ? `Chưa gọi ${noCall} · Không bắt máy ${g.new.length - noCall}` : '')).join('')}</div>
+    <h3>${PIPE[pipeSel]} (${g[pipeSel].length})</h3>${table(g[pipeSel], true)}`;
+  v.querySelectorAll('[data-pipe]').forEach(x => x.onclick = () => { pipeSel = x.dataset.pipe; render(); });
+}
+
+function alertView(v) {
+  const now = Date.now(), L = S.filter(needFollow);
+  const G = {all: L, stale: L.filter(s => days(lastContact(s)) > 30), late: L.filter(s => s.follow_up && new Date(s.follow_up) < now), pot: S.filter(isPot)};
+  const rows = [...G[alSel]].sort((a, b) => (a.follow_up ? new Date(a.follow_up) : 8e15) - (b.follow_up ? new Date(b.follow_up) : 8e15));
+  v.innerHTML = `<div class="head"><h2>Cảnh báo Potential</h2></div>
+    <div class="cards">${stat('Cần follow up', G.all.length, 'data-al="all"', alSel === 'all', 'Potential chưa chốt')}${stat('Quá 30 ngày', G.stale.length, 'data-al="stale"', alSel === 'stale', 'chưa liên hệ')}${stat('Hết deadline', G.late.length, 'data-al="late"', alSel === 'late', 'quá hạn gọi lại')}${stat('Tổng Potential', G.pot.length, 'data-al="pot"', alSel === 'pot', 'gồm cả đã chốt')}</div>
+    <h3>Danh sách ${rows.length} khách</h3>${table(rows, true)}`;
+  v.querySelectorAll('[data-al]').forEach(x => x.onclick = () => { alSel = x.dataset.al; render(); });
+}
+
+function dashView(v) {
+  const mem = M.filter(m => isAdmin() || m.user_id === me.user_id), inM = d => d && String(d).slice(0,7) === dm;
+  const ord = O.filter(o => inM(o.approved_at)), est = O.filter(o => !o.approved_at && inM(o.created_at));
+  const sum = a => a.reduce((n, o) => n + Number(o.amount || 0), 0), rev = sum(ord), er = sum(est), goal = TARGET * Math.max(1, mem.length);
+  const per = mem.map(m => [m.name, sum(ord.filter(o => o.user_id === m.user_id)), sum(est.filter(o => o.user_id === m.user_id))]);
+  const scale = Math.max(TARGET, ...per.map(r => r[1] + r[2])) * 1.05;
+  const mine = S.filter(s => isActive(s) && (!dFocus || s.assigned_to === dFocus));
+  const fn = [['Data', mine.length], ['Potential', mine.filter(isPot).length], ['Có báo giá', mine.filter(s => isPot(s) && ordersOf(s.id).length).length], ['Completed', mine.filter(s => isPot(s) && isDone(s)).length]];
+  const base = Math.max(1, fn[0][1]), pct = n => (n / goal * 100).toFixed(0) + '%';
+  v.innerHTML = `<div class="head"><h2>Dashboard</h2><div class="row" style="margin:0"><button id="dp">‹</button><b>Tháng ${dm.slice(5)} ${dm.slice(0,4)}</b><button id="dn">›</button></div></div>
+    <div class="cards">${stat('Orders', ord.length, '', 0, 'đã duyệt')}${stat('Revenue', money(rev), '', 0, pct(rev) + ' target')}${stat('AOV', money(ord.length ? rev / ord.length : 0), '', 0)}${stat('Est.Ord', est.length, '', 0, 'chờ duyệt')}${stat('Est.Rev', money(er), '', 0)}</div>
+    <div class="card"><b>Revenue by Sale</b> <small class="code">· Target ${money(TARGET)} / sale</small>${per.map(([n, r, e]) => `<div class="rv"><div class="t"><span>${esc(n)}</span><b>${money(r)}${e ? ` <small class="code">+ ${money(e)} est</small>` : ''}</b></div><div class="bar"><i style="width:${r / scale * 100}%;background:var(--b)"></i><i style="width:${e / scale * 100}%;background:#f5b94a"></i></div><span class="tg" style="left:${TARGET / scale * 100}%"></span></div>`).join('') || '<p>Chưa có nhân viên.</p>'}</div>
+    <div class="card"><b>Pipeline Funnel</b><div class="seg2"><button class="${dFocus ? '' : 'on'}" data-f="">Team</button>${mem.map(m => `<button class="${dFocus === m.user_id ? 'on' : ''}" data-f="${m.user_id}">${esc(m.name)}</button>`).join('')}</div>
+      ${fn.map(([t, n]) => `<div class="fn"><span>${t}</span><div><i style="width:${n / base * 100}%"></i></div><b>${n}<br><small class="code">${(n / base * 100).toFixed(0)}%</small></b></div>`).join('')}</div>`;
+  $('#dp').onclick = () => { dm = shiftMonth(dm, -1); render(); };
+  $('#dn').onclick = () => { dm = shiftMonth(dm, 1); render(); };
+  v.querySelectorAll('[data-f]').forEach(x => x.onclick = () => { dFocus = x.dataset.f; render(); });
+}
+
 function render() {
   for (const k in more) delete more[k];
   const v = $('#view'), active = S.filter(s => !s.do_not_call);
@@ -988,7 +1084,7 @@ function render() {
   } else if (tab === 'campaign') {
     campaignView(v);
   } else if (tab === 'potential') {
-    v.innerHTML = POT.map(p => { const r = active.filter(s => s.potential === p); return `<h3>${p} (${r.length})</h3>${table(r)}`; }).join('');
+    potView(v);
   } else if (tab === 'product') {
     productView(v);
   } else if (tab === 'invoice') {
@@ -999,9 +1095,9 @@ function render() {
       return `<tr><td>${time(o.created_at)}</td><td><button data-id="${o.salon_id}">${esc(x?.name)}</button></td><td>${money(o.amount)}</td><td>${esc(o.note)}</td><td>${esc(M.find(m => m.user_id === o.user_id)?.name)}</td></tr>`;
     }).join('') || '<tr><td colspan="5">Chưa có đơn</td></tr>'}</table></div>`;
   } else if (tab === 'follow') {
-    v.innerHTML = table(active.filter(s => s.follow_up).sort((a,b) => new Date(a.follow_up) - new Date(b.follow_up)));
+    alertView(v);
   } else if (tab === 'pipe') {
-    v.innerHTML = Object.entries(STAGE).map(([k,t]) => { const r = active.filter(s => s.stage === k); return `<h3>${t} (${r.length})</h3>${table(r)}`; }).join('');
+    pipeView(v);
   } else if (tab === 'daily') {
     dailyView(v);
   } else if (tab === 'approve') {
@@ -1014,6 +1110,8 @@ function render() {
     v.innerHTML = `<h2>Hướng dẫn</h2><div class="card"><p>Thêm khách: vào Khách hàng, bấm "+ Thêm khách".</p><p>Sửa khách, ghi cuộc gọi, thêm đơn: bấm vào tên tiệm.</p><p>Tạo invoice: mở khách rồi bấm "Tạo Invoice", hoặc vào tab Invoice.</p><p>Lịch gọi lại: điền ô "Gọi lại", xem ở Cảnh báo.</p><p>Khách yêu cầu ngừng liên hệ: tick "Không gọi".</p></div>`;
   } else if (tab === 'system') {
     systemView(v);
+  } else if (tab === 'report') {
+    dashView(v);
   } else if (tab === 'dnc') {
     v.innerHTML = table(S.filter(s => s.do_not_call));
   } else {
