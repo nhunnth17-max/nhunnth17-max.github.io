@@ -141,9 +141,9 @@ nav button.on{color:#fff;background:#ffffff26;border-top-color:#fff}#out{color:#
 .cri .tx{flex:1;min-width:0}.cri .tx b,.cri .tx small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.cri .tx small{color:var(--mu)}
 .cri .un,.nb{background:#e5484d;color:#fff;border-radius:99px;font-size:11px;font-weight:700;padding:1px 7px}.nb{margin-left:6px}
 #cmsgs{flex:1;overflow-y:auto;padding:12px;background:var(--bg);display:flex;flex-direction:column;gap:6px}
-.cm{max-width:75%;align-self:flex-start}.cm small{display:block;color:var(--mu);font-size:11px;margin:0 4px 2px}
-.cm .bb{background:#fff;border:1px solid var(--ln);border-radius:14px 14px 14px 4px;padding:7px 11px;white-space:pre-wrap;word-break:break-word}
-.cm.me{align-self:flex-end}.cm.me small{text-align:right}.cm.me .bb{background:var(--b);color:#fff;border-color:var(--b);border-radius:14px 14px 4px 14px}
+.cmsg{max-width:75%;align-self:flex-start}.cmsg small{display:block;color:var(--mu);font-size:11px;margin:0 4px 2px}
+.cmsg .bb{background:#fff;border:1px solid var(--ln);border-radius:14px 14px 14px 4px;padding:7px 11px;white-space:pre-wrap;word-break:break-word}
+.cmsg.me{align-self:flex-end}.cmsg.me small{text-align:right}.cmsg.me .bb{background:var(--b);color:#fff;border-color:var(--b);border-radius:14px 14px 4px 14px}
 .cd{align-self:center;color:var(--mu);font-size:11px;margin:6px 0}
 .cc{display:flex;gap:8px;padding:10px;border-top:1px solid var(--ln);align-items:flex-end}.cc textarea{flex:1;resize:none;max-height:120px}
 .cp{padding:14px;overflow-y:auto}.cp .pk{display:flex;gap:8px;align-items:center;padding:6px 0}.cp .pk input{width:auto}.cp .pk .ava{margin:0}
@@ -323,6 +323,7 @@ function table(rows, contact) {
   return `<div class="scroll"><table><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>${rows.slice(0, PAGE).map(tr).join('') || `<tr><td colspan="${head.length}">Chưa có dữ liệu</td></tr>`}</table></div>${rows.length > PAGE ? `<button type="button" data-more="${id}" style="width:100%;margin-top:8px">Xem thêm (đang hiện ${PAGE}/${rows.length})</button>` : ''}`;
 }
 function list() {
+  for (const k in more) delete more[k];
   const k = q.toLowerCase();
   const rows = S.filter(s => [s.code,s.name,s.owner,s.owner2,s.phone,s.cellphone,s.state].join(' ').toLowerCase().includes(k)
     && FIELDS.every(([f]) => !filter[f] || (filter[f] === '_none' ? !s[f] : s[f] === filter[f]))
@@ -465,9 +466,9 @@ async function importFile(file) {
     }
     out.textContent = `Đang nhập ${Math.min(i + 100, good.length)}/${good.length}...`;
   }
-  out.textContent = `Đã nhập ${ok} khách, bỏ qua ${bad.length} dòng.`;
+  const msg = `Đã nhập ${ok} khách, bỏ qua ${bad.length} dòng.`; out.textContent = msg;
   if (bad.length) download('dong-loi.csv', [['dòng','lý do',...head], ...bad]);
-  S = await all('salons'); render();
+  S = await all('salons'); render(); if ($('#result')) $('#result').textContent = msg;
 }
 function systemView(v) {
   v.innerHTML = `<h2>System</h2><div class="scroll"><table><tr><th>Thành viên</th><th>Quyền</th></tr>${M.map(m => `<tr><td>${esc(m.name)}</td><td>${esc(m.role)}</td></tr>`).join('')}</table></div>
@@ -504,6 +505,7 @@ function setSave(k, v) {
   return true;
 }
 const canEditShared = () => noSettings || isAdmin();
+let tT; const saveTerms = v => { clearTimeout(tT); tT = setTimeout(() => coSet('terms', v), 800); };
 const coGet = k => { if (SET[k] !== undefined) return SET[k]; try { const v = localStorage.getItem('co_' + k); return v === null ? CO[k] : v; } catch { return CO[k]; } };
 const coSet = (k, v) => { if (setSave(k, v)) return; try { localStorage.setItem('co_' + k, v); } catch {} };
 const vGet = () => { if (Array.isArray(SET.vendors) && SET.vendors.length) return SET.vendors; try { const a = JSON.parse(localStorage.getItem('vendors')); if (Array.isArray(a) && a.length) return a; } catch {} return [{name:'TOP NAIL SUPPLY', addr:CO.addr, phone:CO.phone}]; };
@@ -620,7 +622,7 @@ function invoiceView(v) {
     };
   }
   v.querySelectorAll('[data-color]').forEach(b => b.onclick = () => { inv.color = b.dataset.color; if (canEditShared()) coSet('color', inv.color); v.querySelectorAll('[data-color]').forEach(x => x.classList.toggle('on', x === b)); changed(); });
-  v.querySelectorAll('[data-i]').forEach(el => el.oninput = () => { inv[el.dataset.i] = el.value; if (el.dataset.i === 'terms' && canEditShared()) coSet('terms', el.value); changed(); });
+  v.querySelectorAll('[data-i]').forEach(el => el.oninput = () => { inv[el.dataset.i] = el.value; if (el.dataset.i === 'terms' && canEditShared()) saveTerms(el.value); changed(); });
   v.querySelectorAll('[data-l]').forEach(el => el.oninput = () => { inv.lines[el.dataset.l][el.dataset.k] = el.value; changed(); });
   v.querySelectorAll('[data-k=name]').forEach(el => el.onchange = () => {   // chọn từ danh mục thì tự điền SKU và giá
     const k = el.value.trim().toLowerCase(), p = P.find(p => p.name.toLowerCase() === k || (p.sku || '').toLowerCase() === k);
@@ -793,11 +795,11 @@ async function dailyView(v) {
 // ---- Chat nội bộ (chat riêng và nhóm, cần chat.sql) ----
 const CH = {rooms: [], mem: [], msgs: {}, active: null, mode: 'chat', loaded: false, no: false, err: '', ch: null, live: false};
 const nameOf = id => M.find(m => m.user_id === id)?.name || 'Ẩn danh';
-const roomMembers = rid => CH.mem.filter(x => x.room_id === rid).map(x => x.user_id);
+const roomMembers = rid => CH.mem.filter(x => String(x.room_id) === String(rid)).map(x => x.user_id);
 const roomTitle = r => r.is_group ? (r.name || 'Nhóm') : (nameOf(roomMembers(r.id).find(id => id !== me.user_id)) || 'Chat riêng');
-const myRead = rid => Date.parse(CH.mem.find(x => x.room_id === rid && x.user_id === me.user_id)?.last_read_at || 0) || 0;
+const myRead = rid => Date.parse(CH.mem.find(x => String(x.room_id) === String(rid) && x.user_id === me.user_id)?.last_read_at || 0) || 0;
 const unread = rid => (CH.msgs[rid] || []).filter(m => m.user_id !== me.user_id && Date.parse(m.created_at) > myRead(rid)).length;
-const mergeMsgs = (a, b) => { const m = new Map(); [...a, ...b].forEach(x => m.set(x.id, x)); return [...m.values()].sort((x, y) => x.id - y.id); };
+const mergeMsgs = (a, b) => { const m = new Map(); [...a, ...b].forEach(x => m.set(x.id, x)); return [...m.values()].sort((x, y) => String(x.created_at).localeCompare(String(y.created_at)) || String(x.id).localeCompare(String(y.id), undefined, {numeric: true})); };
 
 async function chatLoad() {
   const r = await db.from('chat_rooms').select('*');
@@ -805,10 +807,10 @@ async function chatLoad() {
   const [mm, mg] = await Promise.all([db.from('chat_members').select('*'), db.from('chat_messages').select('*').order('created_at', {ascending: false}).limit(500)]);
   if (mm.error || mg.error) { CH.no = true; CH.err = (mm.error || mg.error).message; return; }
   CH.no = false; CH.mem = mm.data;
-  CH.rooms = r.data.filter(x => mm.data.some(y => y.room_id === x.id && y.user_id === me.user_id));
+  CH.rooms = r.data.filter(x => mm.data.some(y => String(y.room_id) === String(x.id) && y.user_id === me.user_id));
   const by = {}; for (const m of mg.data) (by[m.room_id] ||= []).push(m);
   for (const k in by) CH.msgs[k] = mergeMsgs(CH.msgs[k] || [], by[k]);
-  if (CH.active && !CH.rooms.some(x => x.id === CH.active)) { CH.active = null; CH.mode = 'chat'; }
+  if (CH.active && !CH.rooms.some(x => String(x.id) === String(CH.active))) { CH.active = null; CH.mode = 'chat'; }
 }
 function chatSubscribe() {
   if (CH.ch) return;
@@ -819,9 +821,9 @@ function chatSubscribe() {
   setInterval(() => { if (!document.hidden && (!CH.live || tab === 'chat')) chatResync(); }, 20000);   // dự phòng khi realtime không chạy
 }
 function chatIncoming(m) {
-  if (!CH.rooms.some(r => r.id === m.room_id)) return chatResync();
+  if (!CH.rooms.some(r => String(r.id) === String(m.room_id))) return chatResync();
   CH.msgs[m.room_id] = mergeMsgs(CH.msgs[m.room_id] || [], [m]);
-  if (tab === 'chat') { chatList(); if (CH.active === m.room_id && CH.mode === 'chat') { chatMsgs(); if (!document.hidden) chatRead(m.room_id); } }
+  if (tab === 'chat') { chatList(); if (String(CH.active) === String(m.room_id) && CH.mode === 'chat') { chatMsgs(); if (!document.hidden) chatRead(m.room_id); } }
   chatBadge();
 }
 async function chatResync() {
@@ -839,7 +841,7 @@ function chatBadge() {
   });
 }
 async function chatRead(rid) {
-  const row = CH.mem.find(x => x.room_id === rid && x.user_id === me.user_id), last = (CH.msgs[rid] || []).at(-1);
+  const row = CH.mem.find(x => String(x.room_id) === String(rid) && x.user_id === me.user_id), last = (CH.msgs[rid] || []).at(-1);
   if (!row || !last || !unread(rid)) return;
   row.last_read_at = last.created_at; chatBadge(); chatList();
   await db.from('chat_members').update({last_read_at: last.created_at}).eq('room_id', rid).eq('user_id', me.user_id);
@@ -847,7 +849,7 @@ async function chatRead(rid) {
 async function chatOpen(rid) {
   CH.active = rid; CH.mode = 'chat'; chatDraw();
   const {data} = await db.from('chat_messages').select('*').eq('room_id', rid).order('id', {ascending: false}).limit(100);
-  if (data && CH.active === rid) { CH.msgs[rid] = mergeMsgs(CH.msgs[rid] || [], data); chatMsgs(true); }
+  if (data && String(CH.active) === String(rid)) { CH.msgs[rid] = mergeMsgs(CH.msgs[rid] || [], data); chatMsgs(true); }
   chatRead(rid);
 }
 async function chatSend() {
@@ -856,7 +858,7 @@ async function chatSend() {
   const {data, error} = await db.from('chat_messages').insert({room_id: rid, body}).select().single();
   if (error) { t.value = body; return alert('Không gửi được: ' + error.message); }
   CH.msgs[rid] = mergeMsgs(CH.msgs[rid] || [], [data]);
-  chatList(); if (CH.active === rid) chatMsgs(true);
+  chatList(); if (String(CH.active) === String(rid)) chatMsgs(true);
 }
 async function chatCreate(adding) {
   const ids = [...document.querySelectorAll('#cpane .pk input:checked')].map(x => x.value);
@@ -884,23 +886,23 @@ function chatList() {
     .sort((a, b) => Date.parse(b.last?.created_at || b.r.created_at) - Date.parse(a.last?.created_at || a.r.created_at));
   el.innerHTML = rows.map(({r, last}) => {
     const t = roomTitle(r), u = unread(r.id), pre = !last ? '' : last.user_id === me.user_id ? 'Bạn: ' : r.is_group ? nameOf(last.user_id) + ': ' : '';
-    return `<button type="button" class="cri ${r.id === CH.active ? 'on' : ''}" data-room="${r.id}"><span class="ava">${r.is_group ? '👥' : esc(t.slice(0, 2).toUpperCase())}</span><span class="tx"><b>${esc(t)}</b><small>${last ? esc(pre + last.body) : 'Chưa có tin nhắn'}</small></span>${u ? `<span class="un">${u > 99 ? '99+' : u}</span>` : ''}</button>`;
+    return `<button type="button" class="cri ${String(r.id) === String(CH.active) ? 'on' : ''}" data-room="${r.id}"><span class="ava">${r.is_group ? '👥' : esc(t.slice(0, 2).toUpperCase())}</span><span class="tx"><b>${esc(t)}</b><small>${last ? esc(pre + last.body) : 'Chưa có tin nhắn'}</small></span>${u ? `<span class="un">${u > 99 ? '99+' : u}</span>` : ''}</button>`;
   }).join('') || '<p style="padding:14px;color:var(--mu)">Chưa có cuộc trò chuyện nào. Bấm "+ Mới" để bắt đầu.</p>';
   el.querySelectorAll('[data-room]').forEach(b => b.onclick = () => chatOpen(b.dataset.room));
 }
 function chatMsgs(force) {
   const el = $('#cmsgs'); if (!el || !CH.active) return;
-  const stick = force || el.scrollHeight - el.scrollTop - el.clientHeight < 80, r = CH.rooms.find(x => x.id === CH.active); let day = '';
+  const stick = force || el.scrollHeight - el.scrollTop - el.clientHeight < 80, r = CH.rooms.find(x => String(x.id) === String(CH.active)); let day = '';
   el.innerHTML = (CH.msgs[CH.active] || []).map(m => {
     const d = new Date(m.created_at), dk = d.toLocaleDateString('vi-VN'), mine = m.user_id === me.user_id, sep = dk !== day ? `<div class="cd">${dk}</div>` : '';
     day = dk;
-    return sep + `<div class="cm ${mine ? 'me' : ''}"><small>${mine || !r?.is_group ? '' : esc(nameOf(m.user_id)) + ' · '}${d.toLocaleTimeString('vi-VN', {hour: '2-digit', minute: '2-digit'})}</small><div class="bb">${esc(m.body)}</div></div>`;
+    return sep + `<div class="cmsg ${mine ? 'me' : ''}"><small>${mine || !r?.is_group ? '' : esc(nameOf(m.user_id)) + ' · '}${d.toLocaleTimeString('vi-VN', {hour: '2-digit', minute: '2-digit'})}</small><div class="bb">${esc(m.body)}</div></div>`;
   }).join('') || '<div class="cd">Chưa có tin nhắn. Hãy nhắn câu đầu tiên!</div>';
   if (stick) el.scrollTop = el.scrollHeight;
 }
 function chatPane() {
   const p = $('#cpane'); if (!p) return;
-  const back = '<button type="button" class="cback" id="cback">‹ Quay lại</button>', r = CH.rooms.find(x => x.id === CH.active);
+  const back = '<button type="button" class="cback" id="cback">‹ Quay lại</button>', r = CH.rooms.find(x => String(x.id) === String(CH.active));
   if (CH.mode === 'new' || (CH.mode === 'add' && r)) {
     const adding = CH.mode === 'add', inRoom = adding ? roomMembers(r.id) : [], people = M.filter(m => m.user_id !== me.user_id && !inRoom.includes(m.user_id));
     p.innerHTML = `<div class="ch">${back}<b>${adding ? 'Thêm thành viên' : 'Cuộc trò chuyện mới'}</b></div><div class="cp">
