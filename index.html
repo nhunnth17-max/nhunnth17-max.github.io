@@ -558,6 +558,13 @@ async function importFile(file) {
 }
 function systemView(v) {
   v.innerHTML = `<h2>System</h2><div class="scroll"><table><tr><th>Thành viên</th><th>Quyền</th></tr>${M.map(m => `<tr><td>${esc(m.name)}</td><td>${esc(m.role)}</td></tr>`).join('')}</table></div>
+    ${isAdmin() ? `<div class="card" style="margin-top:12px"><h3>Chia khách cho agent</h3>
+    <div class="row"><label>Lấy từ<br><select id="dvs"><option value="all">Tất cả khách</option><option value="none">Chưa giao cho ai</option>${M.map(m => `<option value="${m.user_id}">${esc(m.name)}</option>`).join('')}</select></label>
+    <label>State<br><select id="dvt"><option value="">Tất cả</option>${[...new Set(S.map(x => (x.state || '').toUpperCase()).filter(Boolean))].sort().map(k => `<option value="${esc(k)}">${esc(ST[k]?.[0] || k)}</option>`).join('')}</select></label>
+    <label>Số khách (để trống = tất cả)<br><input id="dvn" type="number" min="1" style="width:100%"></label></div>
+    <div class="row"><label><input type="checkbox" id="dvc" checked> Chỉ khách chưa gọi lần nào</label></div>
+    <div class="row" id="dva">${M.map(m => `<label class="bd blue" style="cursor:pointer"><input type="checkbox" value="${m.user_id}"> ${esc(m.name)}</label>`).join('')}</div>
+    <div class="row"><button id="dvg" class="main">Chia đều cho agent đã chọn</button><span id="dvm"></span></div></div>` : ''}
     ${isAdmin() ? `<div class="card" style="margin-top:12px"><h3>Sao lưu (tải file CSV)</h3><div class="row"><button id="x1">Khách hàng</button><button id="x2">Cuộc gọi</button><button id="x3">Đơn hàng</button><button id="x4">Sản phẩm</button></div>
     <h3>Thêm member</h3><form id="mf" class="row"><input name="name" placeholder="Tên hiển thị" required><input name="email" type="email" placeholder="Email đăng nhập" required><input name="password" type="text" placeholder="Mật khẩu (tối thiểu 6 ký tự)" minlength="6" required><select name="role"><option value="sale">Member (sale)</option><option value="admin">Admin</option></select><button class="main">+ Thêm</button></form><p id="mmsg"></p>
     <h3>Reset dữ liệu về 0</h3><p>Tự tải file CSV sao lưu trước khi xóa. Danh sách khách hàng gốc luôn được giữ lại.</p>
@@ -566,6 +573,27 @@ function systemView(v) {
     <h3>Nhập khách từ Excel</h3><p>Trong Excel chọn Save As → <b>CSV UTF-8</b>. Số trùng sẽ bị bỏ qua. Cột sale ghi đúng tên nhân viên, để trống thì giao cho bạn.</p>
     <div class="row"><button id="tpl">Tải file mẫu</button><input id="file" type="file" accept=".csv"></div><p id="result"></p></div>` : ''}`;
   if (!isAdmin()) return;
+  const dvPick = () => {
+    const src = $('#dvs').value, st = $('#dvt').value, fresh = $('#dvc').checked, n = parseInt($('#dvn').value) || Infinity;
+    return S.filter(x => !x.do_not_call && x.stage !== 'ordered'
+      && (src === 'all' || (src === 'none' ? !x.assigned_to : x.assigned_to === src))
+      && (!st || (x.state || '').toUpperCase() === st) && (!fresh || !callsOf(x.id).length)).slice(0, n);
+  };
+  const dvInfo = () => { const k = dvPick().length, a = [...document.querySelectorAll('#dva input:checked')].length; $('#dvm').textContent = `Khớp ${k} khách · ${a} agent${a ? ` · ~${Math.ceil(k / a)} khách/agent` : ''}`; };
+  document.querySelectorAll('#dvs,#dvt,#dvn,#dvc,#dva input').forEach(x => x.oninput = x.onchange = dvInfo); dvInfo();
+  $('#dvg').onclick = async () => {
+    const ag = [...document.querySelectorAll('#dva input:checked')].map(x => x.value), rows = dvPick();
+    if (!ag.length) return alert('Chọn ít nhất 1 agent.');
+    if (!rows.length) return alert('Không có khách nào khớp điều kiện.');
+    if (!confirm(`Chia ${rows.length} khách đều cho ${ag.length} agent?`)) return;
+    const b = $('#dvg'); b.disabled = true;
+    try {
+      const g = Object.fromEntries(ag.map(a => [a, []]));
+      rows.forEach((x, i) => g[ag[i % ag.length]].push(x.id));
+      for (const [a, ids] of Object.entries(g)) for (let i = 0; i < ids.length; i += 200) await run(db.from('salons').update({assigned_to: a}).in('id', ids.slice(i, i + 200)));
+      S = await all('salons'); render(); const m = $('#dvm'); if (m) m.textContent = `Đã chia ${rows.length} khách cho ${ag.length} agent.`;
+    } finally { b.disabled = false; }
+  };
   $('#x1').onclick = () => dump('khach-hang', S);
   $('#x2').onclick = () => dump('cuoc-goi', C);
   $('#x3').onclick = () => dump('don-hang', O);
@@ -1464,3 +1492,4 @@ start();
 </script>
 </body>
 </html>
+
